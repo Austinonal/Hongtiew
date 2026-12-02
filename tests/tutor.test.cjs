@@ -56,3 +56,16 @@ test('short proof requests get high reasoning while greetings stay low', () => {
   assert.equal(ctx.classifyThinking('Find a counterexample').level, 'high');
   assert.equal(ctx.classifyThinking('สวัสดี').level, 'low');
 });
+
+test('Gemini per-minute 429 waits once and asks again; a daily quota fails at once', async () => {
+  const run = async quota => {
+    let calls = 0;
+    const ctx = fixture(['generateOne', 'apiError'], { str: String, Object, isLocal: () => false, isCloud: () => false, isGroq: () => false, state: {}, S: { model: 'm', thinking: 'low' }, searchUsable: () => false,
+      newAcc: () => ({ text: '' }), applyChunk() {}, settleUsage() {}, recordUsage() {}, usageBreakdown() {}, sleep: async () => {},
+      streamGenerate: async (model, body, signal, onChunk) => { if (calls++ === 0) { const e = new Error('Quota exceeded'); e.http = 429; e.retryAfter = 30; e.quota = quota; throw e; } } });
+    try { await ctx.generateOne({ system: '', noChat: true, buildContents: async () => [] }); } catch (e) { return { calls, failed: true }; }
+    return { calls, failed: false };
+  };
+  assert.deepEqual(await run('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), { calls: 2, failed: false });
+  assert.deepEqual(await run('GenerateRequestsPerDayPerProjectPerModel-FreeTier'), { calls: 1, failed: true });
+});
