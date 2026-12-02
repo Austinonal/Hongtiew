@@ -691,7 +691,7 @@
   // the model is used up (or unreachable): remember until when, so the next messages go to the next model in the chain and the time can be shown
   function markBlocked(id, e) {
     var code = str(e && e.code), ra = +(e && e.retryAfter) || 0, msg = str(e && (e.apiMessage || e.message)), now = Date.now(), info = resetInfo(id), b = { why: 'ใช้ไม่ได้ชั่วคราว' };
-    var daily = code === 'cloud_daily' || code === 'ollama_limit' || (e && e.http === 429 && /quota|per day|daily|exhaust|billing/i.test(msg) && ra > 90);
+    var daily = code === 'cloud_daily' || code === 'ollama_limit' || (e && e.http === 429 && ((/quota|per day|daily|exhaust|billing/i.test(msg) && ra > 90) || /PerDay/.test(str(e.quota))));
     if (code === 'cloud_credit' || code === 'ollama_credit') { b.until = now + 30 * 60e3; b.exact = false; b.why = code === 'ollama_credit' ? 'รุ่นนี้ต้องเติมเครดิตหรืออัปเกรด Ollama' : 'เครดิตหมด'; }
     else if (daily) { b.why = 'ใช้ครบโควตา'; if (ra > 90) { b.until = now + ra * 1000 + 500; b.exact = true; } else { b.until = info.at || now + 3600e3; b.exact = !!info.exact; } }
     else if (code === 'cloud_rate' || (e && e.http === 429)) { b.until = now + Math.max(ra, 20) * 1000; b.exact = true; b.why = 'ใช้ถี่เกินโควตาต่อนาที'; }
@@ -933,6 +933,7 @@
     (err.details || []).forEach(function (d) {
       if (d && d.retryDelay) e.retryAfter = parseFloat(d.retryDelay);
       if (d && d.reason) e.reason = d.reason;
+      if (d && d.violations) e.quota = d.violations.map(function (v) { return str(v && v.quotaId); }).join(' '); // e.g. "...PerMinute..." or "...PerDay..."
     });
     return e;
   }
@@ -1150,6 +1151,14 @@
         if (flags.search && e.http === 400 && /tool/.test(msg)) { flags.search = false; continue; }
         if (o.schema && !flags.altJson && e.http === 400 && /response_?mime|response_?json|responsejsonschema|responsemimetype|unknown name|invalid json payload/.test(msg)) { flags.altJson = true; continue; }
         if (!flags.reupload && (e.http === 403 || e.http === 404 || e.http === 400) && /file/.test(msg) && /(not exist|not found|permission|expired|access)/.test(msg)) { flags.reupload = true; continue; }
+        // per-minute limit: Google says how long to wait, so wait once and ask again instead of failing (a daily quota or a next model in the chain still goes on at once)
+        if (!flags.waited && !o.hasNext && e.http === 429 && (e.retryAfter || 0) <= 60 && !/PerDay/.test(str(e.quota)) && !/per day|daily/.test(msg)) {
+          flags.waited = true;
+          if (o.onUpdate) { acc.wait = 'ใช้ถี่เกินโควตาต่อนาทีของ Gemini รอ ' + Math.ceil(e.retryAfter || 20) + ' วินาทีแล้วถามให้อัตโนมัติ'; o.onUpdate(acc); }
+          await sleep((e.retryAfter || 20) * 1000 + 300);
+          if (o.signal && o.signal.aborted) throw apiError('cancelled');
+          continue;
+        }
         if (!flags.retried && !o.hasNext && (e.http === 500 || e.http === 503 || e.http === 504)) { flags.retried = true; await sleep(2500); continue; } // with another model waiting in the chain, switch instead of waiting
         e.acc = acc;
         throw e;
